@@ -692,7 +692,7 @@ const M = {
       return sideBySide(a, b, "Prewitt", "Roberts");
     } }
   } },
-  bonus: { n: "6. Penampatan Citra", m: {
+  bonus: { n: "6. Pemampatan Citra", m: {
     cmp_ll: { n: "Lossless · Bandingkan RLE vs Huffman", p: [], f: compareLossless },
     dct_rec: { n: "Lossy · DCT 8×8 (Rekonstruksi IDCT)", p: [], f: (i) => runDct8(i, "rec") },
     dct_spec: { n: "Lossy · DCT 8×8 (Spektrum Frekuensi)", p: [], f: (i) => runDct8(i, "spec") },
