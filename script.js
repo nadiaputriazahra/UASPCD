@@ -235,130 +235,75 @@ function sideBySide(a, b, labelA, labelB) {
   return cx.getImageData(0, 0, w * 2, h);
 }
 
-function rleEncodeBytes(arr) {
-  let runs = 0, i = 0;
-  while (i < arr.length) {
-    const val = arr[i];
-    let count = 1;
-    while (i + count < arr.length && arr[i + count] === val && count < 255) count++;
-    runs++;
-    i += count;
+// ===== Lossless: kompres lalu dekompres tiap kanal R, G, B =====
+function rleCodec(arr) {
+  const enc = [];
+  for (let i = 0; i < arr.length;) {
+    let n = 1;
+    while (i + n < arr.length && arr[i + n] === arr[i] && n < 255) n++;
+    enc.push(arr[i], n);
+    i += n;
   }
-  return { runs, bytes: runs * 2 };
+  const dec = new Uint8ClampedArray(arr.length);
+  for (let k = 0, p = 0; k < enc.length; p += enc[k + 1], k += 2) dec.fill(enc[k], p, p + enc[k + 1]);
+  return { dec, bytes: enc.length };
 }
 
-function huffmanStats(arr) {
+function huffmanCodec(arr) {
   const freq = new Array(256).fill(0);
-  for (let i = 0; i < arr.length; i++) freq[arr[i]]++;
-
-  const nodes = [];
-  for (let v = 0; v < 256; v++) {
-    if (freq[v] > 0) nodes.push({ sym: v, f: freq[v], l: null, r: null });
-  }
-  if (nodes.length === 0) return { bits: 0, bytes: 0, entropy: 0, avgLen: 0, symbols: 0 };
-  if (nodes.length === 1) {
-    const bits = arr.length;
-    return { bits, bytes: Math.ceil(bits / 8), entropy: 0, avgLen: 1, symbols: 1 };
-  }
-
-  const total = arr.length;
-  let entropy = 0;
-  for (const n of nodes) {
-    const p = n.f / total;
-    entropy -= p * Math.log2(p);
-  }
-
-  const pq = nodes.slice();
+  for (const v of arr) freq[v]++;
+  const pq = [];
+  freq.forEach((f, sym) => { if (f) pq.push({ sym, f }); });
   while (pq.length > 1) {
     pq.sort((a, b) => a.f - b.f);
-    const a = pq.shift(), b = pq.shift();
-    pq.push({ sym: null, f: a.f + b.f, l: a, r: b });
+    const l = pq.shift(), r = pq.shift();
+    pq.push({ f: l.f + r.f, l, r });
   }
+  const root = pq[0], codes = [];
+  (function walk(n, code) {
+    if (n.sym !== undefined) { codes[n.sym] = code || [0]; return; }
+    walk(n.l, code.concat(0));
+    walk(n.r, code.concat(1));
+  })(root, []);
 
-  const lengths = new Array(256).fill(0);
-  (function walk(node, depth) {
-    if (!node) return;
-    if (node.sym !== null) { lengths[node.sym] = depth; return; }
-    walk(node.l, depth + 1);
-    walk(node.r, depth + 1);
-  })(pq[0], 0);
+  // encode: piksel → deretan bit
+  const bits = [];
+  for (const v of arr) for (const b of codes[v]) bits.push(b);
 
-  let bits = 0;
-  for (let v = 0; v < 256; v++) {
-    if (freq[v] > 0) bits += freq[v] * lengths[v];
+  // decode: telusuri pohon Huffman bit demi bit
+  const dec = new Uint8ClampedArray(arr.length);
+  if (root.sym !== undefined) dec.fill(root.sym);
+  else {
+    let n = root, p = 0;
+    for (const b of bits) {
+      n = b ? n.r : n.l;
+      if (n.sym !== undefined) { dec[p++] = n.sym; n = root; }
+    }
   }
-
-  return {
-    bits,
-    bytes: Math.ceil(bits / 8),
-    entropy,
-    avgLen: bits / total,
-    symbols: nodes.length
-  };
+  return { dec, bytes: Math.ceil(bits.length / 8) }; // ukuran tanpa tabel kode
 }
 
-function compareLossless(i) {
-  const g = toG(i);
-  const origBytes = g.length;
-  const rle = rleEncodeBytes(g);
-  const huf = huffmanStats(g);
-
-  const rleRatio = origBytes / rle.bytes;
-  const hufRatio = origBytes / huf.bytes;
-  const rleSaving = (1 - rle.bytes / origBytes) * 100;
-  const hufSaving = (1 - huf.bytes / origBytes) * 100;
-
-  const w = Math.max(420, i.width), h = 220;
-  const c = document.createElement("canvas");
-  c.width = w; c.height = h;
-  const cx = c.getContext("2d");
-
-  cx.fillStyle = "#fcf7d9";
-  cx.fillRect(0, 0, w, h);
-
-  const maxVal = Math.max(origBytes, rle.bytes, huf.bytes, 1);
-  const bars = [
-    { label: "Asli (Raw)", val: origBytes, col: "#866852" },
-    { label: "RLE", val: rle.bytes, col: "#cfa49b" },
-    { label: "Huffman", val: huf.bytes, col: "#604734" }
-  ];
-
-  cx.fillStyle = "#604734";
-  cx.font = "bold 14px Poppins, sans-serif";
-  cx.fillText("Perbandingan Ukuran Data Lossless (Grayscale)", 18, 28);
-
-  bars.forEach((b, idx) => {
-    const y = 58 + idx * 50;
-    const bw = Math.max(6, Math.round((b.val / maxVal) * (w - 190)));
-    cx.fillStyle = "#604734";
-    cx.font = "600 12px Poppins, sans-serif";
-    cx.fillText(b.label, 18, y + 18);
-
-    cx.fillStyle = b.col;
-    cx.fillRect(105, y, bw, 28);
-
-    cx.fillStyle = "#604734";
-    cx.font = "600 11px JetBrains Mono, monospace";
-    cx.fillText(`${(b.val / 1024).toFixed(1)} KB`, 112 + bw, y + 18);
-  });
-
-  const winner = huf.bytes < rle.bytes ? "Huffman Coding" : (rle.bytes < huf.bytes ? "Run-Length Encoding (RLE)" : "Seimbang");
+function runLossless(img, codec, nama) {
+  const n = img.width * img.height, out = cp(img);
+  let bytes = 0, beda = 0;
+  for (let c = 0; c < 3; c++) {
+    const ch = new Uint8ClampedArray(n);
+    for (let p = 0; p < n; p++) ch[p] = img.data[p * 4 + c];
+    const r = codec(ch);
+    bytes += r.bytes;
+    for (let p = 0; p < n; p++) {
+      out.data[p * 4 + c] = r.dec[p];
+      if (r.dec[p] !== ch[p]) beda++;
+    }
+  }
+  const raw = n * 3;
   msg =
-    `Pemampatan Lossless (Citra Grayscale, ${i.width}×${i.height})\n` +
-    `• Ukuran Asli (Raw) : ${origBytes.toLocaleString()} byte (${(origBytes / 1024).toFixed(2)} KB)\n\n` +
-    `1. Run-Length Encoding (RLE):\n` +
-    `   • Jumlah run       : ${rle.runs.toLocaleString()} pasangan [nilai, hitung]\n` +
-    `   • Ukuran kompresi  : ${rle.bytes.toLocaleString()} byte (${(rle.bytes / 1024).toFixed(2)} KB)\n` +
-    `   • Rasio / Hemat    : ${rleRatio.toFixed(2)}× / ${rleSaving.toFixed(1)}%\n\n` +
-    `2. Huffman Coding:\n` +
-    `   • Simbol unik      : ${huf.symbols} dari 256 level keabuan\n` +
-    `   • Entropi / Rerata : ${huf.entropy.toFixed(3)} bit / ${huf.avgLen.toFixed(3)} bit/piksel\n` +
-    `   • Ukuran kompresi  : ${huf.bytes.toLocaleString()} byte (${(huf.bytes / 1024).toFixed(2)} KB)\n` +
-    `   • Rasio / Hemat    : ${hufRatio.toFixed(2)}× / ${hufSaving.toFixed(1)}%\n\n` +
-    `Kesimpulan: Pada citra ini, metode yang lebih efisien adalah ${winner}.\n` +
-    `(Lossless: citra dapat direkonstruksi 100% identik tanpa kehilangan informasi).`;
-
-  return cx.getImageData(0, 0, w, h);
+    `Pemampatan Lossless ${nama} (${img.width}×${img.height}, RGB)\n` +
+    `• Ukuran asli     : ${(raw / 1024).toFixed(1)} KB\n` +
+    `• Ukuran kompresi : ${(bytes / 1024).toFixed(1)} KB\n` +
+    `• Rasio / Hemat   : ${(raw / bytes).toFixed(2)}× / ${((1 - bytes / raw) * 100).toFixed(1)}%\n` +
+    `• Nilai berbeda   : ${beda} (0 = hasil dekompresi identik dengan asli)`;
+  return out;
 }
 
 
@@ -488,7 +433,7 @@ function processPlaneBlocks(plane, w, h, qTable, keepTopK = 64) {
 
           if (!(u === 0 && v === 0)) acEnergy += deq[idx] * deq[idx];
 
-          const sy = by + y, sx = bx + x;
+          const sy = by + v, sx = bx + u;
           if (sy < h && sx < w) {
             spec[sy * w + sx] = Math.log1p(Math.abs(deq[idx]));
           }
@@ -693,7 +638,8 @@ const M = {
     } }
   } },
   bonus: { n: "6. Pemampatan Citra", m: {
-    cmp_ll: { n: "Lossless · Bandingkan RLE vs Huffman", p: [], f: compareLossless },
+    rle: { n: "Lossless · RLE", p: [], f: (i) => runLossless(i, rleCodec, "RLE") },
+    huf: { n: "Lossless · Huffman", p: [], f: (i) => runLossless(i, huffmanCodec, "Huffman") },
     dct_rec: { n: "Lossy · DCT 8×8 (Rekonstruksi IDCT)", p: [], f: (i) => runDct8(i, "rec") },
     dct_spec: { n: "Lossy · DCT 8×8 (Spektrum Frekuensi)", p: [], f: (i) => runDct8(i, "spec") },
     quant: { n: "Lossy · Quantization (8×8)", p: [P("q", "Quality (1–100)", 1, 100, 1, 50)], f: (i, V) => runQuantization(i, V.q) },
